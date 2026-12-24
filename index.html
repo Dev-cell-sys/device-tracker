@@ -2,7 +2,7 @@
 <html>
 <head>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Device Tracker Level 2</title>
+<title>Device Tracker</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <style>
 body{font-family:Arial;text-align:center;padding:15px;background:#111;color:white}
@@ -20,30 +20,45 @@ input{padding:13px;font-size:17px;border-radius:10px;border:0;text-align:center;
 <br>
 <button onclick="shareMode()">Share My Location</button>
 <button onclick="trackMode()" style="background:#2962ff">Track Person</button>
+<button onclick="stopAll()" style="background:#d32f2f">Stop</button>
 <br>
 <button onclick="copyLoc()">Copy Location</button>
 <button onclick="shareWA()" style="background:#25D366">Share to WhatsApp</button>
 <p id="info">Enter room code first</p>
+<p id="distance"></p>
 <div id="map"></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
 <script>
 let map=L.map('map').setView([6.5244,3.3792],12);
 L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
-let marker,lastLat,lastLng,client;
+let marker,myMarker,lastLat,lastLng,myLat,myLng,client,watchId,myWatchId;
+let trail=L.polyline([],{color:'red'}).addTo(map);
 function genRoom(){
  let code="LAGOS-"+Math.floor(1000+Math.random()*9000);
  document.getElementById('room').value=code;
- document.getElementById('info').innerText="Your code: "+code+" Send am give tracker person.";
+ document.getElementById('info').innerText="Your code: "+code;
+}
+function calcDistance(){
+ if(!lastLat||!myLat)return;
+ let R=6371000;
+ let dLat=(lastLat-myLat)*Math.PI/180;
+ let dLng=(lastLng-myLng)*Math.PI/180;
+ let a=Math.sin(dLat/2)*Math.sin(dLat/2)+Math.cos(myLat*Math.PI/180)*Math.cos(lastLat*Math.PI/180)*Math.sin(dLng/2)*Math.sin(dLng/2);
+ let d=R*2*Math.atan2(Math.sqrt(a),Math.sqrt(1-a));
+ let text=d<1000?Math.round(d)+" meters away":(d/1000).toFixed(2)+" km away";
+ document.getElementById('distance').innerText="📏 Distance: "+text;
 }
 function showLoc(lat,lng,acc,label){
- lastLat=lat; lastLng=lng;
+ lastLat=lat;lastLng=lng;
+ trail.addLatLng([lat,lng]);
  document.getElementById('info').innerHTML=label+"<br>Lat: "+lat+"<br>Lng: "+lng+"<br>Accuracy: "+acc+" meters<br>Time: "+new Date().toLocaleTimeString();
  if(marker){marker.setLatLng([lat,lng]);}else{marker=L.marker([lat,lng]).addTo(map);}
  map.setView([lat,lng],16);
+ calcDistance();
 }
 function connectMQTT(){
- if(client) return client;
+ if(client)return client;
  client=mqtt.connect("wss://broker.emqx.io:8084/mqtt");
  return client;
 }
@@ -51,9 +66,9 @@ function shareMode(){
  let room=document.getElementById('room').value.trim();
  if(!room){alert("Enter room code first");return;}
  let c=connectMQTT();
- document.getElementById('info').innerText="Connecting... allow location";
- navigator.geolocation.watchPosition(pos=>{
+ watchId=navigator.geolocation.watchPosition(pos=>{
   let lat=pos.coords.latitude,lng=pos.coords.longitude,acc=Math.round(pos.coords.accuracy);
+  myLat=lat;myLng=lng;
   showLoc(lat,lng,acc,"You dey share live 📍");
   c.publish("devtracker/"+room,JSON.stringify({lat:lat,lng:lng,acc:acc}));
  },err=>{document.getElementById('info').innerText="Error: "+err.message;},{enableHighAccuracy:true});
@@ -61,15 +76,28 @@ function shareMode(){
 function trackMode(){
  let room=document.getElementById('room').value.trim();
  if(!room){alert("Enter room code first");return;}
+ myWatchId=navigator.geolocation.watchPosition(pos=>{
+  myLat=pos.coords.latitude;myLng=pos.coords.longitude;
+  if(myMarker){myMarker.setLatLng([myLat,myLng]);}
+  else{myMarker=L.circleMarker([myLat,myLng],{color:'blue'}).addTo(map).bindPopup("You");}
+  calcDistance();
+ },err=>{},{enableHighAccuracy:true});
  let c=connectMQTT();
  c.on('connect',()=>{
   c.subscribe("devtracker/"+room);
-  document.getElementById('info').innerText="Dey wait for person location...";
+  document.getElementById('info').innerText="Dey wait for person location... Allow location for distance.";
  });
  c.on('message',(topic,msg)=>{
   let d=JSON.parse(msg.toString());
   showLoc(d.lat,d.lng,d.acc,"Person location live 📍");
  });
+}
+function stopAll(){
+ if(watchId)navigator.geolocation.clearWatch(watchId);
+ if(myWatchId)navigator.geolocation.clearWatch(myWatchId);
+ if(client){client.end();client=null;}
+ document.getElementById('info').innerText="Stopped. Location sharing don stop 🛑";
+ document.getElementById('distance').innerText="";
 }
 function copyLoc(){
  if(!lastLat){alert("No location yet");return;}
